@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { applyEvidence, daysOverdue, decayDaysLeft, effectiveLevel, isKnown } from '../src/student/model.js';
+import { applyEvidence, applyEvidenceOutcome, daysOverdue, decayDaysLeft, effectiveLevel, isKnown } from '../src/student/model.js';
 import { DECAY } from '../src/types.js';
 import type { PageMastery, StudentState } from '../src/types.js';
 
@@ -46,10 +46,14 @@ describe('applyEvidence', () => {
   // work cannot emit 'applied-correctly' at all), so together they mean 'mastered' requires a real
   // test suite, numeric equivalence, or an exact expected value.
   describe("only applied work reaches 'mastered'", () => {
+    // Each round is on its own day: the one-rung-per-day rule (see 'one positive rung per day'
+    // below) would otherwise stop these walks at the first rung, which is not what they test.
+    const days = ['2026-07-10', '2026-07-11', '2026-07-12', '2026-07-13', '2026-07-14'];
+
     it('explaining repeatedly plateaus at practicing', () => {
       let state: StudentState = {};
       for (let i = 0; i < 5; i++) {
-        state = applyEvidence(state, 'bp', 'explained-correctly', `round ${i}`, d('2026-07-10'));
+        state = applyEvidence(state, 'bp', 'explained-correctly', `round ${i}`, d(days[i]));
       }
       expect(state.bp.level).toBe('practicing');
       // Five entries recorded — the plateau is a ceiling on the LEVEL, not a refusal to log the work.
@@ -57,10 +61,10 @@ describe('applyEvidence', () => {
     });
 
     it('one applied pass on top of that plateau reaches mastered', () => {
-      let state = applyEvidence({}, 'bp', 'explained-correctly', 'said it', d('2026-07-10'));
-      state = applyEvidence(state, 'bp', 'explained-correctly', 'said it again', d('2026-07-10'));
+      let state = applyEvidence({}, 'bp', 'explained-correctly', 'said it', d(days[0]));
+      state = applyEvidence(state, 'bp', 'explained-correctly', 'said it again', d(days[1]));
       expect(state.bp.level).toBe('practicing');
-      state = applyEvidence(state, 'bp', 'applied-correctly', 'did it', d('2026-07-10'));
+      state = applyEvidence(state, 'bp', 'applied-correctly', 'did it', d(days[2]));
       expect(state.bp.level).toBe('mastered');
     });
 
@@ -74,19 +78,19 @@ describe('applyEvidence', () => {
 
     it('leaves progression alone: practicing still counts as known', () => {
       const state = applyEvidence({}, 'bp', 'explained-correctly', 'said it', d('2026-07-10'));
-      const bumped = applyEvidence(state, 'bp', 'explained-correctly', 'again', d('2026-07-10'));
+      const bumped = applyEvidence(state, 'bp', 'explained-correctly', 'again', d('2026-07-11'));
       // isKnown() gates prereqs, frontier and path progress. The ceiling must not lock a learner
       // out of their own syllabus for studying a subject with no applied exercise available.
-      expect(isKnown(effectiveLevel(bumped.bp, d('2026-07-10')))).toBe(true);
+      expect(isKnown(effectiveLevel(bumped.bp, d('2026-07-11')))).toBe(true);
     });
 
     it('the plateau decays on the practicing clock, which is the visible consequence', () => {
       const state = applyEvidence({}, 'bp', 'explained-correctly', 'said it', d('2026-07-10'));
-      const capped = applyEvidence(state, 'bp', 'explained-correctly', 'again', d('2026-07-10'));
+      const capped = applyEvidence(state, 'bp', 'explained-correctly', 'again', d('2026-07-11'));
       // 21 days for practicing vs 45 for mastered: a page held up by explanation alone returns to
       // the review queue roughly twice as often as one backed by an exercise.
-      expect(effectiveLevel(capped.bp, d('2026-07-25'))).toBe('practicing'); // 15 days: still holds
-      expect(effectiveLevel(capped.bp, d('2026-08-05'))).toBe('exposed');    // 26 days: decayed
+      expect(effectiveLevel(capped.bp, d('2026-07-25'))).toBe('practicing'); // 14 days: still holds
+      expect(effectiveLevel(capped.bp, d('2026-08-05'))).toBe('exposed');    // 25 days: decayed
     });
   });
   it('creates entries for new pages and floors struggled at exposed', () => {
@@ -159,7 +163,12 @@ describe('FSRS per-item stability', () => {
     // 45-day mastered window stretches toward 180. Same current level, same last_reinforced, same
     // evidence KIND as a crammed page — only the spacing differs.
     const spaced = drill(['2026-01-01', '2026-02-01', '2026-03-01', '2026-04-01']);
-    const crammed = drill(['2026-04-01', '2026-04-01', '2026-04-01', '2026-04-01']);
+    // Cramming is now blocked from RAISING the level on its own, so build the crammed page at the
+    // same standing by seeding an earlier-day mastered page and piling four proofs onto day one. The
+    // window rule is what this test pins; the level rule has its own tests below.
+    let crammedState: StudentState = { p: m('mastered', '2026-03-31') };
+    for (let i = 0; i < 4; i++) crammedState = applyEvidence(crammedState, 'p', 'applied-correctly', '', d('2026-04-01'));
+    const crammed = crammedState.p;
     expect(spaced.level).toBe('mastered');
     expect(crammed.level).toBe('mastered');
     expect(spaced.last_reinforced).toBe('2026-04-01');
@@ -534,5 +543,114 @@ describe('a page with legacy duplicate misconceptions heals itself', () => {
     };
     const out = applyEvidence(state, 'p', 'exposed', 'a later encounter', new Date('2026-08-01'));
     expect(out.p.misconceptions).toEqual(['off by one', 'off by one in the loop bound']);
+  });
+});
+
+// ONE POSITIVE RUNG PER PAGE PER UTC DAY. Before this, the cost of 'mastered' was three
+// applied-correctly calls — in one turn, from any writer — not three days of retention.
+describe('one positive rung per page per day', () => {
+  const day = (n: number) => d(`2026-07-${String(10 + n).padStart(2, '0')}`);
+
+  it('three applied-correctly in one day reach exposed only, not mastered', () => {
+    let state: StudentState = {};
+    for (let i = 0; i < 3; i++) state = applyEvidence(state, 'bp', 'applied-correctly', `try ${i}`, day(0));
+    expect(state.bp.level).toBe('exposed');
+    // All three are in the log: the rule limits the LEVEL, not the record.
+    expect(state.bp.evidence).toHaveLength(3);
+    expect(state.bp.last_promoted).toBe('2026-07-10');
+  });
+
+  it('two explained-correctly in one day no longer make a page known', () => {
+    let state: StudentState = {};
+    state = applyEvidence(state, 'bp', 'explained-correctly', 'a', day(0));
+    state = applyEvidence(state, 'bp', 'explained-correctly', 'b', day(0));
+    expect(state.bp.level).toBe('exposed');
+    expect(isKnown(effectiveLevel(state.bp, day(0)))).toBe(false);
+  });
+
+  it('across three days the same proofs reach mastered', () => {
+    let state: StudentState = {};
+    for (let i = 0; i < 3; i++) state = applyEvidence(state, 'bp', 'applied-correctly', `try ${i}`, day(i));
+    expect(state.bp.level).toBe('mastered');
+    expect(state.bp.last_promoted).toBe('2026-07-12');
+  });
+
+  it('a deferred promotion still counts for last_reinforced', () => {
+    let state: StudentState = { bp: m('practicing', '2026-07-01') };
+    state = applyEvidence(state, 'bp', 'applied-correctly', 'first', day(0)); // -> mastered
+    state = applyEvidence(state, 'bp', 'rubric-passed', 'second', day(0));
+    expect(state.bp.level).toBe('mastered');
+    expect(state.bp.last_reinforced).toBe('2026-07-10');
+  });
+
+  it('reports a deferral through applyEvidenceOutcome, and only a real one', () => {
+    const first = applyEvidenceOutcome({}, 'bp', 'explained-correctly', 'a', day(0));
+    expect(first.promotionDeferred).toBe(false);
+    const second = applyEvidenceOutcome(first.state, 'bp', 'explained-correctly', 'b', day(0));
+    expect(second.promotionDeferred).toBe(true);
+    expect(second.state.bp.level).toBe('exposed');
+    // Explained on a page already AT its ceiling is a no-op, not a deferral: nothing was withheld.
+    const atCeiling = applyEvidenceOutcome({ bp: m('practicing', '2026-07-09') }, 'bp', 'explained-correctly', 'c', day(0));
+    expect(atCeiling.promotionDeferred).toBe(false);
+    // And a capped no-op does not burn the day's rung: applied can still climb to mastered.
+    const then = applyEvidenceOutcome(atCeiling.state, 'bp', 'applied-correctly', 'd', day(0));
+    expect(then.state.bp.level).toBe('mastered');
+  });
+
+  it('the explained-correctly ceiling at practicing still holds across days', () => {
+    let state: StudentState = {};
+    for (let i = 0; i < 5; i++) state = applyEvidence(state, 'bp', 'explained-correctly', `r${i}`, day(i));
+    expect(state.bp.level).toBe('practicing');
+  });
+
+  it('a legacy page with no last_promoted field climbs normally and gets the field stamped', () => {
+    const legacy: StudentState = { bp: m('exposed', '2026-07-01') };
+    expect('last_promoted' in legacy.bp).toBe(false);
+    const next = applyEvidence(legacy, 'bp', 'explained-correctly', 'ok', day(0));
+    expect(next.bp.level).toBe('practicing');
+    expect(next.bp.last_promoted).toBe('2026-07-10');
+    // A page that never climbs does not grow the field: legacy files serialise as before.
+    const noClimb = applyEvidence(legacy, 'bp', 'misconception', 'x', day(0), 'x');
+    expect('last_promoted' in noClimb.bp).toBe(false);
+  });
+
+  it('exposed neither spends nor is blocked by the rung: present, then grade, in one sitting', () => {
+    let state = applyEvidence({}, 'bp', 'exposed', 'presented', day(0));
+    expect(state.bp.last_promoted).toBeUndefined();
+    state = applyEvidence(state, 'bp', 'explained-correctly', 'answered the check', day(0));
+    expect(state.bp.level).toBe('practicing');
+    state = applyEvidence(state, 'bp', 'exposed', 're-read', day(0));
+    expect(state.bp.level).toBe('practicing'); // exposed behaves as before
+  });
+
+  describe('struggled interplay', () => {
+    it('a demotion that lowers the page gives the rung back: promote, fail, recover is net zero', () => {
+      let state: StudentState = { bp: m('exposed', '2026-07-01') };
+      state = applyEvidence(state, 'bp', 'explained-correctly', 'easy check', day(0));
+      expect(state.bp.level).toBe('practicing');
+      state = applyEvidence(state, 'bp', 'struggled', 'hard check', day(0));
+      expect(state.bp.level).toBe('exposed');
+      expect(state.bp.last_promoted).toBeUndefined();
+      state = applyEvidence(state, 'bp', 'explained-correctly', 'second try', day(0));
+      expect(state.bp.level).toBe('practicing'); // recovered, still only one rung above the morning
+      state = applyEvidence(state, 'bp', 'explained-correctly', 'third', day(0));
+      expect(state.bp.level).toBe('practicing');
+    });
+
+    it('a struggled that cannot lower anything (exposed floor) does not reopen the day', () => {
+      let state: StudentState = {};
+      state = applyEvidence(state, 'bp', 'applied-correctly', 'a', day(0)); // unseen -> exposed
+      state = applyEvidence(state, 'bp', 'struggled', 'b', day(0)); // floor: no-op
+      state = applyEvidence(state, 'bp', 'applied-correctly', 'c', day(0));
+      expect(state.bp.level).toBe('exposed');
+      expect(state.bp.last_promoted).toBe('2026-07-10');
+    });
+
+    it('struggled never sets the mark, and a promotion can happen on the next day regardless', () => {
+      let state = applyEvidence({}, 'bp', 'struggled', 'lost', day(0)); // unseen -> exposed
+      expect(state.bp.last_promoted).toBeUndefined();
+      state = applyEvidence(state, 'bp', 'explained-correctly', 'got it', day(1));
+      expect(state.bp.level).toBe('practicing');
+    });
   });
 });

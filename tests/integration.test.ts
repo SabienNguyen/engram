@@ -16,6 +16,13 @@ async function call(name: string, args: Record<string, unknown>) {
 beforeAll(async () => {
   const root = mkdtempSync(join(tmpdir(), 'lw-e2e-'));
   mkdirSync(join(root, 'pages'), { recursive: true });
+  // The learner has already met derivatives on an earlier day. The one-rung-per-day rule means a
+  // single sitting cannot take a page from unseen to practicing, so the loop below starts from a
+  // seeded `exposed` standing (exposed never decays) and earns the one rung that unlocks chain-rule.
+  mkdirSync(join(root, 'students'), { recursive: true });
+  writeFileSync(join(root, 'students', 'sabien.json'), JSON.stringify({
+    derivatives: { level: 'exposed', evidence: [], misconceptions: [], last_reinforced: '2026-01-01' },
+  }));
   writeFileSync(join(root, 'pages', 'derivatives.md'), '---\ntitle: Derivatives\ndifficulty: 1\nstatus: solid\n---\nrates of change');
   client = new Client({ name: 'e2e', version: '0.0.0' });
   await client.connect(
@@ -60,7 +67,10 @@ describe('engram over stdio', () => {
     expect(lp.data.linked.type).toBe('prereq');
 
     await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'explained-correctly', note: 'solid' });
-    await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'applied-correctly', note: 'solid' });
+    // Second same-day proof is recorded but must not climb again.
+    const again = await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'applied-correctly', note: 'solid' });
+    expect(again.data.level).toBe('practicing');
+    expect(again.data.promotionDeferred).toBe(true);
 
     const nl = await call('next_lessons', { student: 'sabien' });
     expect(nl.data.lessons.map((s: any) => s.slug)).toContain('chain-rule');
