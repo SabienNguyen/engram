@@ -216,6 +216,20 @@ describe('VaultStore — a student file that is valid JSON of the wrong shape', 
     expect(effectiveLevel(m, new Date('2026-07-10'))).toBe('practicing'); // fully decayed, not mastered
   });
 
+  it('last_promoted: absent is fine (legacy), valid is kept, malformed is dropped and reported', () => {
+    const entry = (extra: string) =>
+      `{"a": {"level": "exposed", "evidence": [], "misconceptions": [], "last_reinforced": "2026-07-10"${extra}}}`;
+    write(entry(''));
+    expect('last_promoted' in store.readStudent('sabien').a).toBe(false);
+    expect(errors).toEqual([]); // a legacy file is not a repair
+    write(entry(', "last_promoted": "2026-07-10"'));
+    expect(store.readStudent('sabien').a.last_promoted).toBe('2026-07-10');
+    // A garbage mark must not be able to block (or grant) a promotion: it reads as no mark.
+    write(entry(', "last_promoted": "yesterday"'));
+    expect('last_promoted' in store.readStudent('sabien').a).toBe(false);
+    expect(errors.join('\n')).toContain('a.last_promoted');
+  });
+
   it('an unknown level is not trusted as a level', () => {
     write('{"chain-rule": {"level": "expert", "evidence": [], "misconceptions": [], "last_reinforced": "2026-07-10"}}');
     expect(store.readStudent('sabien')['chain-rule'].level).toBe('unseen');

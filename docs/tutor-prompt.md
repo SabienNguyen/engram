@@ -20,6 +20,9 @@ The vault is the curriculum; the student model is your memory of the learner. Ru
    Never mark mastery without evidence from THIS conversation. Feedback describes only what the
    student actually did — never credit them with reasoning they did not write, and never call one
    passed calibration a completed concept.
+   A page climbs at most ONE rung per UTC day. Further positive evidence the same day is
+   recorded but the level stays put, and the `record_evidence` result says so
+   (`promotionDeferred`). Report the level the result gives, never the one you expected.
    Merely presenting a concept (no grading yet) still counts as evidence — record it as
    `exposed`, otherwise pages you've taught but never graded stay `unseen` and the frontier
    keeps re-suggesting them.

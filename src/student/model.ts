@@ -154,6 +154,14 @@ export function daysOverdue(m: PageMastery | undefined, now: Date): number {
   return daysSince(m.last_reinforced, now) - (stabilityWindow(m) ?? 0);
 }
 
+export interface EvidenceOutcome {
+  state: StudentState;
+  /** True when positive evidence WOULD have raised the level but the page had already climbed a rung
+   *  today, so it was recorded and the level held. Callers that talk to a tutor must surface this:
+   *  a tutor told only the resulting level can still announce a promotion it never got. */
+  promotionDeferred: boolean;
+}
+
 export function applyEvidence(
   state: StudentState,
   slug: string,
@@ -163,6 +171,19 @@ export function applyEvidence(
   misconception?: string,
   resolves?: string
 ): StudentState {
+  return applyEvidenceOutcome(state, slug, kind, note, now, misconception, resolves).state;
+}
+
+/** applyEvidence plus what happened to the level (see EvidenceOutcome). Same transition, same rules. */
+export function applyEvidenceOutcome(
+  state: StudentState,
+  slug: string,
+  kind: EvidenceKind,
+  note: string,
+  now: Date,
+  misconception?: string,
+  resolves?: string
+): EvidenceOutcome {
   const today = now.toISOString().slice(0, 10);
   const prev: PageMastery = state[slug] ?? {
     level: 'unseen', evidence: [], misconceptions: [], last_reinforced: today,
@@ -218,6 +239,9 @@ export function applyEvidence(
   const from = effectiveLevel(state[slug], now);
 
   let level: MasteryLevel = from;
+  let promotionDeferred = false;
+  let promotedToday = false;
+  let clearPromotion = false;
   if (kind === 'exposed') level = LEVELS[Math.max(idx(from), idx('exposed'))];
   else if (kind === 'explained-correctly' || kind === 'applied-correctly' || kind === 'rubric-passed') {
     // Both step exactly one rung — anti-inflation, unchanged.
@@ -255,7 +279,36 @@ export function applyEvidence(
     // learner the same one rung, stops at 'practicing', and (see effectiveLevel) decays faster.
     const ceiling = kind === 'applied-correctly' ? idx('mastered') : idx('practicing');
     level = LEVELS[Math.max(idx(from), Math.min(idx(from) + 1, ceiling))];
-  } else if (kind === 'struggled') level = LEVELS[Math.max(idx(from) - 1, idx('exposed'))];
+    // ONE POSITIVE RUNG PER PAGE PER UTC DAY, for every writer. Without it three applied-correctly
+    // in one sitting took a page unseen -> mastered, and two explained-correctly took it unseen ->
+    // practicing (known, so dependents unlock): the cost of 'mastered' was three calls, not three
+    // days of retention. The evidence is still LOGGED and still counts for stability and
+    // last_reinforced (stabilityFactor already refuses to credit crammed repeats), it just cannot
+    // lift the level a second time today. Only a level-raising positive sets the mark, so a ceiling
+    // no-op (explained on a practicing page) never burns the day's one rung.
+    //
+    // Detected with an explicit `last_promoted` date, NOT re-derived from the evidence log: the log
+    // cannot tell "this entry raised the level" from "this entry was capped" without replaying
+    // every rule and every decay window, and a replay that drifts from the live rules would
+    // silently allow or deny promotions. The field is optional, so a legacy file (no field) simply
+    // reads as "never promoted today"; the first day after upgrade can still climb once per
+    // writer-sequence, after which the field is stamped. `exposed` neither sets nor is gated by it
+    // (presenting a concept, then grading the learner on it, is one honest sitting).
+    if (idx(level) > idx(from)) {
+      if (prev.last_promoted === today) {
+        level = from;
+        promotionDeferred = true;
+      } else promotedToday = true;
+    }
+  } else if (kind === 'struggled') {
+    level = LEVELS[Math.max(idx(from) - 1, idx('exposed'))];
+    // A demotion that actually lowers the page gives the day's rung back: promote, struggle,
+    // recover is net zero for the day, and refusing the recovery would punish a learner for
+    // failing a harder check right after passing an easier one. A struggled that cannot lower
+    // anything (already at the exposed floor) clears nothing, or `applied, struggled, applied`
+    // would walk unseen -> practicing in one sitting.
+    if (idx(level) < idx(from)) clearPromotion = true;
+  }
   // 'misconception': level unchanged
 
   // last_reinforced is the date the CURRENT standing was established, and it drives decay. A kind
@@ -276,13 +329,21 @@ export function applyEvidence(
   const reconfirmsStanding = !(kind === 'misconception' || (kind === 'exposed' && idx(level) === idx(from)));
   const reinforced = reconfirmsStanding ? today : prev.last_reinforced;
 
+  // Carry the mark forward untouched unless this call set or cleared it. Omitted (not undefined)
+  // when absent so a legacy page serialises exactly as before.
+  const last_promoted = promotedToday ? today : clearPromotion ? undefined : prev.last_promoted;
+
   return {
-    ...state,
-    [slug]: {
-      level,
-      evidence: [...prev.evidence, { date: today, kind, note, ...(resolvedText ? { resolved: resolvedText } : {}) }],
-      misconceptions,
-      last_reinforced: reinforced,
+    state: {
+      ...state,
+      [slug]: {
+        level,
+        evidence: [...prev.evidence, { date: today, kind, note, ...(resolvedText ? { resolved: resolvedText } : {}) }],
+        misconceptions,
+        last_reinforced: reinforced,
+        ...(last_promoted !== undefined ? { last_promoted } : {}),
+      },
     },
+    promotionDeferred,
   };
 }

@@ -56,7 +56,20 @@ function coerceMastery(slug: string, v: unknown, repairs: string[]): PageMastery
   // a fresh object from the four fields we know would DELETE anything a newer version of this
   // server wrote — which is one of the cases this repair path exists to survive, not to cause.
   // Same stance PageMeta.extra takes for frontmatter.
-  return { ...v, level, evidence, misconceptions, last_reinforced } as PageMastery;
+  // Optional spacing mark. Absent is normal (legacy file). Present-but-malformed is dropped: an
+  // unreadable date must not be able to block, or grant, a promotion. Unlike last_reinforced there
+  // is no epoch fallback, because "no mark" already means "may climb", and it is only a repair
+  // worth reporting when the file claimed to have one.
+  const out = { ...v, level, evidence, misconceptions, last_reinforced } as PageMastery;
+  if (v.last_promoted !== undefined) {
+    if (typeof v.last_promoted === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.last_promoted)) {
+      out.last_promoted = v.last_promoted;
+    } else {
+      delete out.last_promoted;
+      repairs.push(`${slug}.last_promoted`);
+    }
+  }
+  return out;
 }
 
 export class VaultStore {

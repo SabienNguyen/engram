@@ -22,6 +22,18 @@ built on this server — but the server assumes nothing about its client beyond 
 - Mastery **decays**: `mastered` needs reinforcement within 45 days, `practicing` within 21 —
   and `rubric-passed` evidence within 14, the shortest window, because a rubric verdict is a
   model's judgment — or the *effective* level drops a rung (the raw level is kept for history).
+- **One positive rung per page per UTC day, for every writer.** Positive evidence
+  (`explained-correctly`, `applied-correctly`, `rubric-passed`) raises a page at most one level
+  per calendar day. Further positive evidence the same day is still **recorded** in the log and
+  still refreshes `last_reinforced` and feeds the stability rules, but does not raise the level
+  again; the `record_evidence` result then says `promotionDeferred: true` with the note
+  `recorded; level unchanged, already promoted today`, so a caller cannot announce a promotion
+  that did not happen. Three `applied-correctly` in one sitting leave an unseen page at `exposed`;
+  reaching `mastered` takes three days. The day is tracked by an optional `last_promoted` date on
+  the page (absent in files written before the rule, which read as "has not climbed today").
+  `exposed` is not gated, `explained-correctly` and `rubric-passed` still stop at `practicing`
+  (only `applied-correctly` reaches `mastered`), and a `struggled` that actually lowers a page
+  gives the day's rung back, so promote, fail, recover nets to one rung.
 - Evidence kinds: `exposed`, `explained-correctly`, `applied-correctly`, `rubric-passed` (a model
   judged produced work against an explicit rubric — essays, legal analysis — its own kind so it
   can never launder itself into applied evidence), `struggled`, and `misconception` (with a note;

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { Ctx, json, err } from './context.js';
-import { applyEvidence, decayDaysLeft, effectiveLevel } from '../student/model.js';
+import { applyEvidenceOutcome, decayDaysLeft, effectiveLevel } from '../student/model.js';
 import { LEVELS } from '../types.js';
 import type { StudentState } from '../types.js';
 import { analogies, authorAffinity, nextLessons, workingSet } from '../queries/queries.js';
@@ -149,6 +149,8 @@ export function registerTeachTools(server: McpServer, ctx: Ctx): void {
     {
       description:
         'Record graded evidence about a student on a page. Mastery only changes through this tool. '
+        + 'A page climbs at most one rung per UTC day: further positive evidence the same day is '
+        + 'recorded but leaves the level alone, and the result says `promotionDeferred`. '
         + 'When the student demonstrably corrects a previously recorded misconception, pass '
         + '`resolves` quoting it — otherwise it stays active and keeps returning in review plans.',
       inputSchema: {
@@ -166,13 +168,21 @@ export function registerTeachTools(server: McpServer, ctx: Ctx): void {
       const studentResult = readStudent(ctx, student);
       if ('error' in studentResult) return err(studentResult.error);
       const now = new Date();
-      const next = applyEvidence(studentResult.state, slug, kind, note, now, misconception, resolves);
+      const { state: next, promotionDeferred } = applyEvidenceOutcome(
+        studentResult.state, slug, kind, note, now, misconception, resolves
+      );
       ctx.store.writeStudent(student, next);
       return json({
         slug,
         level: next[slug].level,
         effective: effectiveLevel(next[slug], now),
         misconceptions: next[slug].misconceptions,
+        // Said in the result, not left for the caller to infer from an unchanged level: a tutor that
+        // sees `level: practicing` after a passing check will announce a promotion that did not
+        // happen. `note` is the plain-language line; `promotionDeferred` is the machine-readable one.
+        ...(promotionDeferred
+          ? { promotionDeferred: true, note: 'recorded; level unchanged, already promoted today' }
+          : {}),
       });
     }
   );

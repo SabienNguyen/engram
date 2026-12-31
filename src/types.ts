@@ -93,6 +93,10 @@ export interface PageMastery {
   evidence: Evidence[];
   misconceptions: string[];
   last_reinforced: string; // ISO yyyy-mm-dd
+  /** UTC date this page last CLIMBED a rung on positive evidence (applied/explained/rubric). The
+   *  one-rung-per-day rule reads it; see applyEvidenceOutcome. Optional: files written before the
+   *  rule have no field and read as "has not climbed today". Cleared when a demotion lowers the page. */
+  last_promoted?: string;
 }
 
 export type StudentState = Record<string, PageMastery>;

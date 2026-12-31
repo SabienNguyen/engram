@@ -36,6 +36,14 @@ beforeEach(async () => {
   await Promise.all([client.connect(ct), server.connect(st)]);
 });
 
+/** One rung per UTC day means a test cannot walk a page unseen -> practicing in one sitting, so tests
+ *  that need a KNOWN page seed the standing a learner would carry in from an earlier day. */
+function seedExposed(slug: string): void {
+  writeFileSync(join(root, 'students', 'sabien.json'), JSON.stringify({
+    [slug]: { level: 'exposed', evidence: [], misconceptions: [], last_reinforced: '2026-01-01' },
+  }));
+}
+
 describe('teach tools', () => {
   it('compile_source returns source + contract, errors on missing file', async () => {
     const { data } = await call('compile_source', { file: 'lecture.md' });
@@ -88,9 +96,30 @@ describe('teach tools', () => {
     expect(state.data.detail.slipped).toBe(state.data.derivatives.slipped);
   });
 
+  it('record_evidence says plainly when a promotion was deferred, and the level stays put', async () => {
+    const first = await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'applied-correctly', note: 'a' });
+    expect(first.data.level).toBe('exposed'); // unseen -> exposed
+    expect(first.data.note).toBeUndefined();
+    expect(first.data.promotionDeferred).toBeUndefined();
+    const second = await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'applied-correctly', note: 'b' });
+    expect(second.data.level).toBe('exposed');
+    expect(second.data.promotionDeferred).toBe(true);
+    expect(second.data.note).toBe('recorded; level unchanged, already promoted today');
+    // Recorded all the same.
+    const detail = await call('get_student_state', { student: 'sabien', slug: 'derivatives' });
+    expect(detail.data.detail.evidence).toHaveLength(2);
+  });
+
+  it('a student file written before last_promoted existed still takes evidence', async () => {
+    seedExposed('derivatives'); // no last_promoted key
+    const r = await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'explained-correctly', note: 'a' });
+    expect(r.data.level).toBe('practicing');
+    expect(r.data.promotionDeferred).toBeUndefined();
+  });
+
   it('next_lessons suggests frontier work for a fresh student', async () => {
+    seedExposed('derivatives');
     await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'explained-correctly', note: 'a' });
-    await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'applied-correctly', note: 'b' });
     // derivatives now practicing => chain-rule unlocked
     const { data } = await call('next_lessons', { student: 'sabien' });
     expect(data.lessons.map((s: any) => s.slug)).toContain('chain-rule');
@@ -122,8 +151,8 @@ describe('teach tools', () => {
   });
 
   it('find_analogies returns known neighbors', async () => {
+    seedExposed('derivatives');
     await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'explained-correctly', note: 'a' });
-    await call('record_evidence', { student: 'sabien', slug: 'derivatives', kind: 'applied-correctly', note: 'b' });
     const { data } = await call('find_analogies', { student: 'sabien', slug: 'chain-rule' });
     expect(data.analogies.map((a: any) => a.slug)).toEqual(['derivatives']);
   });
